@@ -1,0 +1,90 @@
+name: Package and release
+
+# Runs when a version tag such as v1.0.0 is pushed. The container image is
+# already built, so this workflow packages the Helm chart, uploads it to the
+# Helm chart registry, sends build information to Octopus and creates the
+# release. At Micron, a shared GitHub Actions workflow from the platform team
+# does the same job.
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      PROJECT: Photo
+      CHART: photo
+      SPACE: Default
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: version
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v}"
+          if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::'$TAG' is not a version tag such as v1.0.0"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
+      - name: Package the Helm chart
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          sed -i "s/^version:.*/version: ${VERSION}/" "deployments/helm/${CHART}/Chart.yaml"
+          tar -czf "${CHART}-${VERSION}.tgz" -C deployments/helm "${CHART}"
+          echo "Packaged ${CHART}-${VERSION}.tgz"
+
+      - name: Upload the chart to the Helm chart registry
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          curl -sS --fail-with-body --max-time 60 \
+            --user "${{ vars.REGISTRY_USERNAME }}:${{ secrets.REGISTRY_PASSWORD }}" \
+            -X POST --upload-file "${CHART}-${VERSION}.tgz" \
+            "${{ vars.HELM_REGISTRY_URL }}/api/charts"
+          echo
+          echo "Uploaded ${CHART} ${VERSION}"
+
+      - name: Send build information to Octopus
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          BODY=$(cat <<EOF
+          {
+            "PackageId": "${CHART}",
+            "Version": "${VERSION}",
+            "OctopusBuildInformation": {
+              "BuildEnvironment": "Gitea Actions",
+              "BuildNumber": "${{ github.run_number }}",
+              "BuildUrl": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}",
+              "Branch": "${GITHUB_REF_NAME}",
+              "VcsType": "Git",
+              "VcsRoot": "${{ github.server_url }}/${{ github.repository }}",
+              "VcsCommitNumber": "${GITHUB_SHA}"
+            }
+          }
+          EOF
+          )
+          curl -sS --fail-with-body --max-time 60 \
+            -H "X-Octopus-ApiKey: ${{ secrets.OCTOPUS_API_KEY }}" \
+            -H "Content-Type: application/json" \
+            -X POST "${{ vars.OCTOPUS_URL }}/api/Spaces-1/build-information?overwriteMode=OverwriteExisting" \
+            -d "$BODY" > /dev/null
+          echo "Sent build information for ${CHART} ${VERSION}"
+
+      - name: Create the release in Octopus
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          curl -sS --fail-with-body --max-time 120 \
+            -H "X-Octopus-ApiKey: ${{ secrets.OCTOPUS_API_KEY }}" \
+            -H "Content-Type: application/json" \
+            -X POST "${{ vars.OCTOPUS_URL }}/api/Spaces-1/releases/create/v1" \
+            -d "{\"SpaceIdOrName\":\"${SPACE}\",\"ProjectName\":\"${PROJECT}\",\"ReleaseVersion\":\"${VERSION}\",\"PackageVersion\":\"${VERSION}\",\"GitRef\":\"main\"}"
+          echo
+          echo "Created release ${VERSION} of ${PROJECT}"

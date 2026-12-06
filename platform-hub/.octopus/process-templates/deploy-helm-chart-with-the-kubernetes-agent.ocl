@@ -1,0 +1,119 @@
+name = "Deploy Helm chart with the Kubernetes agent"
+description = "Deploys a Helm chart to the clusters with the given target tag, waits for the rollout, then prints a deployment summary. Used by the Fundamentals training demo (Manufacturing space)."
+
+icon {
+    color = "#1A77CA"
+    id = "ship"
+}
+
+parameter "HelmChart" {
+    display_settings = {
+        Octopus.ControlType = "Package"
+    }
+    help_text = "The Helm chart to deploy, from an OCI or Helm feed."
+    label = "Helm chart"
+}
+
+parameter "TargetTag" {
+    display_settings = {
+        Octopus.ControlType = "TargetTags"
+    }
+    help_text = "The target tag of the clusters to deploy to."
+    label = "Target tag"
+}
+
+parameter "Namespace" {
+    display_settings = {
+        Octopus.ControlType = "SingleLineText"
+    }
+    help_text = "The Kubernetes namespace to deploy into. Created if it doesn't exist."
+    label = "Namespace"
+}
+
+parameter "ImageRegistry" {
+    display_settings = {
+        Octopus.ControlType = "SingleLineText"
+    }
+    help_text = "The container registry the chart pulls its image from."
+    label = "Image registry"
+}
+
+parameter "ReplicaCount" {
+    display_settings = {
+        Octopus.ControlType = "SingleLineText"
+    }
+    help_text = "Number of pods to run."
+    label = "Replica count"
+
+    value "1" {}
+}
+
+parameter "MemoryLimit" {
+    display_settings = {
+        Octopus.ControlType = "SingleLineText"
+    }
+    help_text = "Container memory limit, as a Kubernetes quantity such as 128Mi."
+    label = "Memory limit"
+
+    value "128Mi" {}
+}
+
+parameter "BackgroundColor" {
+    display_settings = {
+        Octopus.ControlType = "SingleLineText"
+    }
+    help_text = "Background color of the service's web page."
+    label = "Background color"
+
+    value "#2C3E50" {}
+}
+
+step "deploy-helm-chart" {
+    name = "Deploy Helm chart"
+    properties = {
+        Octopus.Action.TargetRoles = "#{TargetTag}"
+    }
+
+    action {
+        action_type = "Octopus.HelmChartUpgrade"
+        properties = {
+            Octopus.Action.Helm.AdditionalArgs = "--create-namespace --atomic --timeout 3m"
+            Octopus.Action.Helm.ClientVersion = "V3"
+            Octopus.Action.Helm.KeyValues = "{\"replicaCount\":\"#{ReplicaCount}\",\"resources.limits.memory\":\"#{MemoryLimit}\",\"image.registry\":\"#{ImageRegistry}\",\"env.bgColor\":\"#{BackgroundColor}\",\"env.environment\":\"#{Octopus.Environment.Name}\",\"env.site\":\"#{Octopus.Deployment.Tenant.Name}\"}"
+            Octopus.Action.Helm.Namespace = "#{Namespace}"
+            Octopus.Action.Helm.ReleaseName = "#{Octopus.Project.Name | ToLower}"
+            Octopus.Action.Helm.ResetValues = "True"
+            Octopus.Action.Helm.TemplateValuesSources = "[{\"Type\":\"KeyValues\",\"Value\":{\"replicaCount\":\"#{ReplicaCount}\",\"resources.limits.memory\":\"#{MemoryLimit}\",\"image.registry\":\"#{ImageRegistry}\",\"env.bgColor\":\"#{BackgroundColor}\",\"env.environment\":\"#{Octopus.Environment.Name}\",\"env.site\":\"#{Octopus.Deployment.Tenant.Name}\"}}]"
+            Octopus.Action.Kubernetes.ResourceStatusCheck = "True"
+            Octopus.Action.Package.DownloadOnTentacle = "False"
+            Octopus.Action.RunOnServer = "false"
+        }
+        worker_pool_variable = ""
+
+        packages {
+            acquisition_location = "Server"
+            properties = {
+                PackageParameterName = "HelmChart"
+                SelectionMode = "deferred"
+            }
+        }
+    }
+}
+
+step "print-deployment-summary" {
+    name = "Print deployment summary"
+    properties = {
+        Octopus.Action.TargetRoles = "#{TargetTag}"
+    }
+
+    action {
+        action_type = "Octopus.Script"
+        properties = {
+            Octopus.Action.RunOnServer = "false"
+            Octopus.Action.Script.ScriptBody = "echo \"Deployed #{Octopus.Project.Name} #{Octopus.Release.Number} to #{Octopus.Environment.Name} for #{Octopus.Deployment.Tenant.Name}\""
+            Octopus.Action.Script.ScriptSource = "Inline"
+            Octopus.Action.Script.Syntax = "Bash"
+        }
+        worker_pool_variable = ""
+    }
+}
